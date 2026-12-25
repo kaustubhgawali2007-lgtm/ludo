@@ -6,21 +6,21 @@
 <title>Ludo with Friends</title>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
-body{font-family:system-ui,sans-serif;background:#1d2b53;color:#fff;min-height:100vh;display:flex;justify-content:center;padding:12px}
+body{font-family:system-ui,sans-serif;background:#dff1fd;color:#1b2a41;min-height:100vh;display:flex;justify-content:center;padding:12px}
 .screen{width:100%;max-width:560px;display:flex;flex-direction:column;gap:12px;align-items:center}
 [hidden]{display:none!important}
 h1{font-size:28px;margin-top:8px}
 .card{background:#fff;color:#222;border-radius:14px;padding:16px;width:100%;display:flex;flex-direction:column;gap:10px}
-input{font-size:16px;padding:10px;border:1px solid #bbb;border-radius:8px;width:100%}
-button{font-size:16px;font-weight:600;padding:10px 16px;border:0;border-radius:8px;background:#1d2b53;color:#fff;cursor:pointer}
+select,input{font-size:16px;background:#fff;padding:10px;border:1px solid #bbb;border-radius:8px;width:100%}
+button{font-size:16px;font-weight:600;padding:10px 16px;border:0;border-radius:8px;background:#33506e;color:#fff;cursor:pointer}
 button:disabled{opacity:.4;cursor:default}
 .row{display:flex;gap:8px}
 .seat{display:flex;gap:8px;align-items:center}
 .dot{width:16px;height:16px;border-radius:50%;flex:none}
 #players{display:grid;grid-template-columns:1fr 1fr;gap:6px;width:100%}
-.p{background:#ffffff1c;border-radius:8px;padding:6px 8px;display:flex;gap:6px;align-items:center;border:2px solid transparent;font-size:14px;overflow:hidden;white-space:nowrap}
-.p.on{border-color:#fff;background:#ffffff38}
-#board{width:100%;max-width:min(560px,calc(100vh - 230px));min-width:300px;display:block;background:#fff;border-radius:6px;touch-action:manipulation}
+.p{background:#ffffff99;border-radius:8px;padding:6px 8px;display:flex;gap:6px;align-items:center;border:2px solid transparent;font-size:14px;overflow:hidden;white-space:nowrap}
+.p.on{border-color:#1b2a41;background:#fff}
+#board{width:100%;max-width:min(560px,calc(100vh - 240px));min-width:300px;display:block;touch-action:manipulation}
 .tok{transition:transform .12s linear;cursor:default}
 .tok.can{cursor:pointer}
 .tok.can .ring{animation:pulse .8s infinite alternate}
@@ -33,7 +33,10 @@ button:disabled{opacity:.4;cursor:default}
 #die.rolling{animation:spin .4s}
 @keyframes spin{to{transform:rotate(360deg)}}
 #msg{font-size:15px;min-width:180px}
-#notice{color:#ffd666;text-align:center;font-size:14px}
+#notice{color:#8a4b00;text-align:center;font-size:14px}
+#fx{position:fixed;inset:0;pointer-events:none;overflow:hidden;z-index:9}
+#fx i{position:absolute;width:10px;height:14px;border-radius:2px}
+#fx .banner{position:absolute;left:50%;top:38%;translate:-50% 0;background:#fff;border:5px solid;border-radius:18px;padding:14px 22px;font-size:24px;font-weight:800;color:#1b2a41;text-align:center;width:max-content;max-width:90vw;box-shadow:0 8px 30px #0004}
 </style>
 </head>
 <body>
@@ -42,6 +45,11 @@ button:disabled{opacity:.4;cursor:default}
   <h1>🎲 Ludo with Friends</h1>
   <div class="card">
     <input id="name" maxlength="14" placeholder="Your name">
+    <select id="size" aria-label="Number of players">
+      <option value="4">Up to 4 players</option>
+      <option value="5">Up to 5 players</option>
+      <option value="6">Up to 6 players</option>
+    </select>
     <button id="create">Create a game</button>
     <button id="join" hidden>Accept invite and join</button>
   </div>
@@ -61,7 +69,7 @@ button:disabled{opacity:.4;cursor:default}
 
 <div class="screen" id="game" hidden>
   <div id="players"></div>
-  <svg id="board" viewBox="0 0 15 15"></svg>
+  <svg id="board"></svg>
   <div id="controls">
     <button id="die" aria-label="Roll dice"></button>
     <div id="msg" aria-live="polite"></div>
@@ -73,28 +81,20 @@ button:disabled{opacity:.4;cursor:default}
 </div>
 
 <div style="position:fixed;bottom:6px;left:0;right:0" id="notice"></div>
+<div id="fx"></div>
 
-<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
 <script>
 const $ = id => document.getElementById(id);
-const NAMES = ['Red','Green','Yellow','Blue'];
-const COL = ['#e53935','#2e9e44','#fbc02d','#1e88e5'];
-const JOIN_ORDER = [0,2,1,3];            // 2 players sit opposite each other
-const START = [0,13,26,39];
-const SAFE = [0,8,13,21,26,34,39,47];
-const HOME = 56;                          // 0-50 shared track, 51-55 home column, 56 home
-
-// The 52 squares of the shared track as [column,row], clockwise from Red's start.
-const TRACK = [
- [1,6],[2,6],[3,6],[4,6],[5,6],[6,5],[6,4],[6,3],[6,2],[6,1],[6,0],[7,0],[8,0],
- [8,1],[8,2],[8,3],[8,4],[8,5],[9,6],[10,6],[11,6],[12,6],[13,6],[14,6],[14,7],[14,8],
- [13,8],[12,8],[11,8],[10,8],[9,8],[8,9],[8,10],[8,11],[8,12],[8,13],[8,14],[7,14],[6,14],
- [6,13],[6,12],[6,11],[6,10],[6,9],[5,8],[4,8],[3,8],[2,8],[1,8],[0,8],[0,7],[0,6]];
-const LANE = [
- i => [1+i,7], i => [7,1+i], i => [13-i,7], i => [7,13-i]];
-const YARD = [[0,0],[9,0],[9,9],[0,9]];
-const SPOTS = [[2,2],[4,2],[2,4],[4,4]];
-const CENTRE = [[6.55,7.5],[7.5,6.55],[8.45,7.5],[7.5,8.45]];
+const NAMES = ['Red','Green','Yellow','Blue','Purple','Orange'];
+const COL = ['#e53935','#2e9e44','#fbc02d','#1e88e5','#8e24aa','#fb8c00'];
+const JOIN_ORDER = {4:[0,2,1,3], 5:[0,2,4,1,3], 6:[0,3,1,4,2,5]};
+// Each arm adds 13 squares to the shared track. A token's progress runs
+// 0..trackEnd on the track, then 5 home-column squares, then home.
+const trackLen = () => 13 * S.n;
+const trackEnd = () => 13 * S.n - 2;
+const homeAt = () => 13 * S.n + 4;
+const isSafe = cell => cell % 13 === 0 || cell % 13 === 8;
 
 /* ---------- identity and storage ---------- */
 const store = {
@@ -106,29 +106,28 @@ let myToken = session?.getItem('ludo-token') || Math.random().toString(36).slice
 session?.setItem('ludo-token', myToken);   // per tab, so it survives a refresh
 
 let room = new URLSearchParams(location.search).get('room');
-let peer, isHost = false, hostConn, conns = [], S = null, me = -1;
+let isHost = false, S = null, me = -1;
 const notice = t => $('notice').textContent = t || '';
-const peerOpts = () => window.PEER_OPTS || {};
 
 /* ---------- game rules (run only on the host) ---------- */
-const freshTokens = () => [0,1,2,3].map(() => [-1,-1,-1,-1]);
-function newState(){
-  return {phase:'lobby', players:[null,null,null,null], tokens:freshTokens(),
-          turn:0, dice:null, shown:1, rollId:0, sixes:0, ranks:[], note:''};
+const freshTokens = () => COL.map(() => [-1,-1,-1,-1]);
+function newState(size){
+  return {phase:'lobby', size, n:size, players:Array(6).fill(null), tokens:freshTokens(),
+          turn:0, dice:null, shown:1, rollId:0, sixes:0, ranks:[], note:'', game:0};
 }
-const cellOf = (c,p) => (START[c] + p) % 52;
+const cellOf = (c,p) => (13*c + p) % trackLen();
 
 function movable(c, d){
   return [0,1,2,3].filter(i => {
     const p = S.tokens[c][i];
     if (p === -1) return d === 6;
-    return p + d <= HOME;
+    return p + d <= homeAt();
   });
 }
 function nextTurn(){
   S.dice = null; S.sixes = 0;
-  for (let k = 1; k <= 4; k++){
-    const c = (S.turn + k) % 4;
+  for (let k = 1; k <= 6; k++){
+    const c = (S.turn + k) % 6;
     if (S.players[c] && !S.ranks.includes(c)){ S.turn = c; return }
   }
 }
@@ -164,13 +163,13 @@ function move(i){
   t[i] = t[i] === -1 ? 0 : t[i] + d;
   let bonus = d === 6;
 
-  if (t[i] <= 50){
+  if (t[i] <= trackEnd()){
     const cell = cellOf(c, t[i]);
-    if (!SAFE.includes(cell)){
+    if (!isSafe(cell)){
       S.tokens.forEach((other, oc) => {
         if (oc === c || !S.players[oc]) return;
         other.forEach((p, j) => {
-          if (p >= 0 && p <= 50 && cellOf(oc,p) === cell){
+          if (p >= 0 && p <= trackEnd() && cellOf(oc,p) === cell){
             other[j] = -1; bonus = true;
             S.note = `${who} captured ${S.players[oc].name}'s token! Roll again.`;
           }
@@ -178,13 +177,13 @@ function move(i){
       });
     }
   }
-  if (t[i] === HOME){
+  if (t[i] === homeAt()){
     bonus = true;
     S.note = `${who} got a token home!`;
-    if (t.every(p => p === HOME)){
+    if (t.every(p => p === homeAt())){
       S.ranks.push(c); bonus = false;
       S.note = `${who} finished at place ${S.ranks.length}!`;
-      const left = [0,1,2,3].filter(k => S.players[k] && !S.ranks.includes(k));
+      const left = [0,1,2,3,4,5].filter(k => S.players[k] && !S.ranks.includes(k));
       if (left.length === 1){ S.ranks.push(left[0]); S.phase = 'over'; S.dice = null; return }
     }
   }
@@ -193,103 +192,148 @@ function move(i){
 
 function startGame(){
   clearTimeout(pending);
-  const players = S.players;
-  S = newState(); S.players = players; S.phase = 'play';
+  const joined = S.players.filter(Boolean);
+  const two = joined.length === 2;
+  const n = two ? 4 : S.size;          // two players always use the classic board
+  let players = S.players;
+  if (two){ players = Array(6).fill(null); players[0] = joined[0]; players[2] = joined[1] }
+  else if (S.n !== S.size){            // a third person cannot appear mid-match, but keep seats valid
+    players = Array(6).fill(null); joined.forEach((p,i) => players[JOIN_ORDER[S.size][i]] = p);
+  }
+  const {size, game} = S;
+  S = newState(size); S.n = n; S.players = players; S.phase = 'play'; S.game = game + 1;
   S.turn = players.findIndex(Boolean);
 }
 
-/* ---------- host networking ---------- */
-function handle(msg, conn){
-  if (!msg || typeof msg !== 'object') return;
-  if (msg.type === 'hello'){
-    const token = String(msg.token);
-    let c = S.players.findIndex(p => p && p.token === token);
+/* ---------- messaging ----------
+   Everyone connects outwards to public MQTT relays over secure WebSockets, which
+   works on mobile data. Messages are encrypted with a key made from the room code. */
+const BROKERS = window.BROKERS || ['wss://broker.emqx.io:8084/mqtt','wss://broker.hivemq.com:8884/mqtt'];
+const enc = new TextEncoder(), dec = new TextDecoder();
+const rand = () => Math.random().toString(36).slice(2);
+const sha = async t => new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(t)));
+const hex = a => Array.from(a, b => b.toString(16).padStart(2,'0')).join('');
+let links = [], key, topic, lastSeq = 0, lastHeard = 0, seen = new Set();
+
+async function connect(onMessage){
+  key = await crypto.subtle.importKey('raw', await sha('ludo-key:' + room), 'AES-GCM', false, ['encrypt','decrypt']);
+  topic = 'ludo-friends/' + hex(await sha('ludo-topic:' + room)).slice(0,32);
+  links = BROKERS.map(url => {
+    const c = mqtt.connect(url, {clientId:'ludo_' + rand(), connectTimeout:8000, reconnectPeriod:2000});
+    c.on('connect', () => c.subscribe(topic + (isHost ? '/up' : '/down')));
+    c.on('message', async (_, data) => {
+      try{
+        const plain = await crypto.subtle.decrypt({name:'AES-GCM', iv:data.slice(0,12)}, key, data.slice(12));
+        const m = JSON.parse(dec.decode(plain));
+        if (seen.has(m.id)) return;          // the same message arrives from both relays
+        seen.add(m.id); if (seen.size > 500) seen.delete(seen.values().next().value);
+        onMessage(m);
+      }catch{}
+    });
+    c.on('error', () => {});
+    return c;
+  });
+}
+async function post(dir, msg){
+  if (!key) return;
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const body = new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM', iv}, key, enc.encode(JSON.stringify({...msg, id:rand()}))));
+  const out = new Uint8Array(12 + body.length); out.set(iv); out.set(body, 12);
+  links.forEach(c => c.connected && c.publish(topic + dir, mqtt.Buffer ? mqtt.Buffer.from(out) : out));
+}
+const publicId = async token => hex(await sha('ludo-player:' + token)).slice(0,10);
+let myPid;
+
+/* ---------- host ---------- */
+const lastSeen = {};
+async function handle(m){
+  const pid = await publicId(String(m.token));
+  let c = S.players.findIndex(p => p && p.pid === pid);
+  if (m.type === 'hello'){
+    let changed = false;
     if (c < 0){
-      if (S.phase !== 'lobby') return conn.send({type:'refused', reason:'This game has already started.'});
-      c = JOIN_ORDER.find(k => !S.players[k]);
-      if (c === undefined) return conn.send({type:'refused', reason:'This game already has 4 players.'});
-    }
-    S.players[c] = {token, name:String(msg.name).slice(0,14) || NAMES[c], online:true};
-    conn.color = c;
-    if (!conns.includes(conn)) conns.push(conn);
-  } else {
-    act(msg, conn.color);
+      if (S.phase !== 'lobby') return post('/down', {type:'refused', to:pid, reason:'This game has already started.'});
+      c = JOIN_ORDER[S.size].find(k => !S.players[k]);
+      if (c === undefined) return post('/down', {type:'refused', to:pid, reason:'This game is full.'});
+      S.players[c] = {pid, name:String(m.name).slice(0,14) || NAMES[c], online:true};
+      changed = true;
+    } else if (!S.players[c].online){ S.players[c].online = true; changed = true }
+    lastSeen[pid] = Date.now();
+    if (changed) publish();
+  } else if (c >= 0 && m.rollId === S.rollId){    // ignore late or repeated taps
+    act(m, c); publish();
   }
-  publish();
 }
 function act(msg, c){
   if (S.phase !== 'play' || c !== S.turn) return;
   if (msg.type === 'roll') roll();
   if (msg.type === 'move') move(msg.i);
 }
+function broadcast(){ post('/down', {type:'state', seq:lastSeq = Math.max(Date.now(), lastSeq+1), state:S}) }
 function publish(){
   store.set('ludo-room-' + room, JSON.stringify(S));
-  // Never send other players' rejoin tokens to guests.
-  const safe = {...S, players:S.players.map(p => p && {name:p.name, online:p.online})};
-  conns.forEach(c => c.open && c.send({type:'state', state:safe, you:c.color}));
-  render();
+  broadcast(); render();
 }
-
-function host(code, saved){
+async function host(code, saved){
   isHost = true; room = code;
-  peer = new Peer('kludo-' + code, peerOpts());
-  peer.on('open', () => {
-    notice('');
-    if (saved){
-      S = saved;
-      S.players.forEach((p,c) => { if (p) p.online = p.token === myToken });
-      // Timers do not survive a refresh, so let the current player roll again.
-      S.dice = null;
-    } else {
-      S = newState();
-      S.players[0] = {token:myToken, name:myName(), online:true};
-    }
-    me = S.players.findIndex(p => p && p.token === myToken);
-    history.replaceState(null, '', '?room=' + code);
-    publish();
-  });
-  peer.on('connection', conn => {
-    conn.on('data', m => handle(m, conn));
-    conn.on('close', () => {
-      conns = conns.filter(x => x !== conn);
-      const p = S.players[conn.color];
-      if (!p || conns.some(x => x.color === conn.color)) return;
-      if (S.phase === 'lobby') S.players[conn.color] = null; else p.online = false;
-      publish();
+  if (saved){
+    S = saved;
+    S.dice = null;                       // timers do not survive a refresh
+  } else {
+    S = newState(+$('size').value);
+    S.players[0] = {pid:myPid, name:myName(), online:true};
+  }
+  S.players.forEach(p => p && (lastSeen[p.pid] = Date.now()));
+  me = S.players.findIndex(p => p && p.pid === myPid);
+  history.replaceState(null, '', '?room=' + code);
+  render();
+  await connect(handle);
+  setInterval(() => {
+    const now = Date.now();
+    let changed = false;
+    S.players.forEach((p,c) => {
+      if (!p || p.pid === myPid || now - (lastSeen[p.pid] || 0) < 20000) return;
+      if (S.phase === 'lobby'){ S.players[c] = null; changed = true }
+      else if (p.online){ p.online = false; changed = true }
     });
-  });
-  peer.on('disconnected', () => !peer.destroyed && peer.reconnect());
-  peer.on('error', e => {
-    if (e.type === 'unavailable-id'){ notice('Reopening your room…'); peer.destroy(); setTimeout(() => host(code, saved), 3000) }
-    else notice('Connection problem: ' + e.type);
-  });
+    notice(links.some(l => l.connected) ? '' : 'Connecting to the game relay…');
+    changed ? publish() : broadcast();
+  }, 2000);
 }
 
-/* ---------- guest networking ---------- */
-let refused = false, retry;
-function guest(){
-  peer?.destroy();
+/* ---------- guest ---------- */
+let refused = false;
+async function guest(){
   notice('Connecting…');
-  const p = peer = new Peer(peerOpts());
-  const again = why => {
-    if (refused || p !== peer) return;
-    notice(why); clearTimeout(retry); retry = setTimeout(guest, 3000);
-  };
-  p.on('open', () => {
-    hostConn = p.connect('kludo-' + room, {reliable:true});
-    hostConn.on('open', () => { notice(''); hostConn.send({type:'hello', token:myToken, name:myName()}) });
-    hostConn.on('data', m => {
-      if (m.type === 'refused'){ refused = true; return notice(m.reason) }
-      S = m.state; me = m.you; render();
-    });
-    hostConn.on('close', () => again('Lost the host. Reconnecting…'));
+  await connect(m => {
+    if (m.type === 'refused'){
+      if (m.to === myPid){ refused = true; notice(m.reason) }
+      return;
+    }
+    if (m.type !== 'state' || refused || m.seq <= lastSeq) return;
+    const mine = m.state.players.findIndex(p => p && p.pid === myPid);
+    if (mine < 0) return;                 // not seated yet
+    lastSeq = m.seq; lastHeard = Date.now(); S = m.state; me = mine;
+    notice(''); render();
   });
-  p.on('error', () => again('Cannot reach the host. Ask them to keep the game open. Retrying…'));
+  const hello = () => {
+    if (refused) return;
+    post('/up', {type:'hello', token:myToken, name:myName()});
+    if (!links.some(l => l.connected)) notice('Cannot reach the game relay. Check your internet. Retrying…');
+    else if (Date.now() - lastHeard > 9000) notice('Waiting for the host. Ask them to keep the game open on screen.');
+  };
+  links.forEach(l => l.on('connect', () => setTimeout(hello, 300)));
+  setInterval(hello, 3000);
 }
 const send = msg => {
+  msg.rollId = S.rollId;
   if (isHost){ act(msg, me); publish() }
-  else if (hostConn?.open) hostConn.send(msg);
+  else post('/up', {...msg, token:myToken});
 };
+// Coming back from another app (e.g. after sharing the link) reconnects at once.
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) links.forEach(l => !l.connected && l.reconnect());
+});
 
 /* ---------- drawing ---------- */
 const NS = 'http://www.w3.org/2000/svg';
@@ -299,45 +343,78 @@ function el(tag, attrs, parent){
   parent?.appendChild(e); return e;
 }
 const board = $('board');
-const sq = (x,y,fill) => el('rect', {x, y, width:1, height:1, fill, stroke:'#555', 'stroke-width':.03}, board);
-function star(x,y,fill){
-  const pts = [...Array(10)].map((_,i) => {
-    const r = i % 2 ? .17 : .4, a = Math.PI * i / 5 - Math.PI / 2;
-    return `${x + r*Math.cos(a)},${y + r*Math.sin(a)}`;
-  }).join(' ');
-  el('polygon', {points:pts, fill, stroke:'#555', 'stroke-width':.03}, board);
-}
-TRACK.forEach(([x,y], i) => {
-  const s = START.indexOf(i);
-  sq(x, y, s >= 0 ? COL[s] : '#fff');
-  if (SAFE.includes(i)) star(x+.5, y+.5, s >= 0 ? '#fff' : '#bbb');
-});
-COL.forEach((col, c) => {
-  for (let i = 0; i < 5; i++) sq(...LANE[c](i), col);
-  const [x,y] = YARD[c];
-  el('rect', {x, y, width:6, height:6, fill:col, stroke:'#555', 'stroke-width':.04}, board);
-  el('rect', {x:x+1, y:y+1, width:4, height:4, rx:.3, fill:'#fff'}, board);
-  SPOTS.forEach(([a,b]) => el('circle', {cx:x+a, cy:y+b, r:.6, fill:col}, board));
-});
-['6,6 7.5,7.5 6,9','6,6 9,6 7.5,7.5','9,6 9,9 7.5,7.5','6,9 7.5,7.5 9,9']
-  .forEach((pts,c) => el('polygon', {points:pts, fill:COL[c], stroke:'#555', 'stroke-width':.03}, board));
 
-const toks = COL.map((col,c) => [0,1,2,3].map(i => {
-  const g = el('g', {class:'tok'}, board);
-  el('circle', {class:'ring', r:.38, fill:'#fff', stroke:'#222', 'stroke-width':.06}, g);
-  el('circle', {r:.3, fill:col, stroke:'#222', 'stroke-width':.04}, g);
-  el('circle', {r:.09, fill:'#fff'}, g);
-  g.addEventListener('click', () => g.classList.contains('can') && send({type:'move', i}));
-  return g;
-}));
+// Geometry: n arms, each 3 squares wide and 6 long, around a central polygon.
+// With n = 4 this is exactly the classic 15x15 board.
+let G;
+function geometry(n, two){
+  const r0 = 1.5 / Math.tan(Math.PI/n);
+  const turn = two ? -Math.PI/2 : 0;      // two players: host bottom-left, opponent upper right
+  const dir = k => { const a = Math.PI + 2*Math.PI*k/n + turn; return [Math.cos(a), Math.sin(a)] };
+  const at = (k,u,r) => { const [x,y] = dir(k); return [x*r - y*u, y*r + x*u] };
+  const cell = (k,u,v) => at(k, u, r0 + v + .5);
+  const track = [];
+  for (let k = 0; k < n; k++){
+    for (let v = 4; v >= 0; v--) track.push({k, u:1, v});
+    for (let v = 0; v <= 5; v++) track.push({k:(k+1)%n, u:-1, v});
+    track.push({k:(k+1)%n, u:0, v:5}, {k:(k+1)%n, u:1, v:5});
+  }
+  const yard = k => {                     // the space between arm k and the next one
+    const a = dir(k), b = dir((k+1)%n), c = at(k, 1.5, r0);
+    const p = (i,j) => [c[0] + a[0]*i + b[0]*j, c[1] + a[1]*i + b[1]*j];
+    return {outer:[p(0,0),p(6,0),p(6,6),p(0,6)], inner:[p(1,1),p(5,1),p(5,5),p(1,5)],
+            spots:[p(2,2),p(4,2),p(2,4),p(4,4)]};
+  };
+  return {n, two, r0, dir, at, cell, track, yard};
+}
+const pts = list => list.map(p => p.join()).join(' ');
+const poly = (list, fill, parent) => el('polygon', {points:pts(list), fill, stroke:'#555', 'stroke-width':.04}, parent || board);
+const square = (k,u,v,fill) => poly([[u-.5,v],[u+.5,v],[u+.5,v+1],[u-.5,v+1]].map(([a,b]) => G.at(k, a, G.r0+b)), fill);
+function star([x,y], fill){
+  poly([...Array(10)].map((_,i) => {
+    const r = i % 2 ? .17 : .4, a = Math.PI*i/5 - Math.PI/2;
+    return [x + r*Math.cos(a), y + r*Math.sin(a)];
+  }), fill);
+}
+let toks = [];
+function build(n, two){
+  G = geometry(n, two);
+  board.textContent = '';
+  G.track.forEach(({k,u,v}, i) => {
+    const start = i % 13 === 0;
+    square(k, u, v, start ? COL[i/13] : '#fff');
+    if (isSafe(i)) star(G.cell(k,u,v), start ? '#fff' : '#bbb');
+  });
+  const all = [];
+  for (let k = 0; k < n; k++){
+    for (let v = 0; v < 5; v++) square(k, 0, v, COL[k]);
+    const y = G.yard(k);
+    poly(y.outer, COL[k]); poly(y.inner, '#fff');
+    y.spots.forEach(([cx,cy]) => el('circle', {cx, cy, r:.6, fill:COL[k]}, board));
+    poly([[0,0], G.at(k,-1.5,G.r0), G.at(k,1.5,G.r0)], COL[k]);
+    all.push(...y.outer, G.at(k,-1.5,G.r0+6), G.at(k,1.5,G.r0+6));
+  }
+  const xs = all.map(p => p[0]), ys = all.map(p => p[1]);
+  const x = Math.min(...xs), y = Math.min(...ys);
+  board.setAttribute('viewBox', `${x-.1} ${y-.1} ${Math.max(...xs)-x+.2} ${Math.max(...ys)-y+.2}`);
+  toks = COL.slice(0,n).map((col,c) => [0,1,2,3].map(i => {
+    const g = el('g', {class:'tok'}, board);
+    el('circle', {class:'ring', r:.38, fill:'#fff', stroke:'#222', 'stroke-width':.06}, g);
+    el('circle', {r:.3, fill:col, stroke:'#222', 'stroke-width':.04}, g);
+    el('circle', {r:.09, fill:'#fff'}, g);
+    g.addEventListener('click', () => g.classList.contains('can') && send({type:'move', i}));
+    return g;
+  }));
+}
 
 // shown[] trails the real position so tokens hop square by square.
 const shown = freshTokens();
 function point(c, i, p){
-  if (p === -1){ const [a,b] = SPOTS[i]; return [YARD[c][0]+a, YARD[c][1]+b] }
-  if (p === HOME){ const [x,y] = CENTRE[c]; return [x + (i%2 - .5)*.3, y + (i>1 ? .15 : -.15)] }
-  const [x,y] = p <= 50 ? TRACK[cellOf(c,p)] : LANE[c](p - 51);
-  return [x+.5, y+.5];
+  if (p === -1) return G.yard(c).spots[i];
+  if (p === homeAt()) return G.at(c, (i%2 - .5)*.35, G.r0*.6 + (i>1 ? .2 : -.15));
+  if (p > trackEnd()) return G.cell(c, 0, 4 - (p - trackEnd() - 1));
+  const {k,u,v} = G.track[cellOf(c,p)];
+  return G.cell(k,u,v);
 }
 function place(){
   const groups = {};
@@ -353,21 +430,59 @@ function place(){
   }));
 }
 setInterval(() => {
-  if (!S) return;
+  if (!S || !G || S.phase === 'lobby') return;
   let changed = false;
   S.tokens.forEach((set,c) => set.forEach((p,i) => {
     const s = shown[c][i];
     if (s === p) return;
     shown[c][i] = (p < s || s === -1) ? p : s + 1;
+    if (shown[c][i] === homeAt()) celebrate(c);
     changed = true;
   }));
   if (changed) place();
 }, 130);
 
+/* ---------- celebration ---------- */
+let audio;
+document.addEventListener('pointerdown', () => {
+  try{ audio ||= new AudioContext(); audio.resume() }catch{}
+});
+function tune(){
+  if (!audio) return;
+  [523,659,784,1047].forEach((f,i) => {
+    const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime + i*.13;
+    o.type = 'triangle'; o.frequency.value = f;
+    g.gain.setValueAtTime(.2, t); g.gain.exponentialRampToValueAtTime(.001, t+.35);
+    o.connect(g).connect(audio.destination); o.start(t); o.stop(t+.36);
+  });
+}
+function celebrate(c){
+  const all = S.tokens[c].every(p => p === homeAt());
+  const banner = document.createElement('div');
+  banner.className = 'banner'; banner.style.borderColor = COL[c];
+  banner.textContent = all ? `🏆 ${S.players[c].name} finished!` : `🎉 ${c === me ? 'Your' : S.players[c].name + "'s"} token is home!`;
+  $('fx').textContent = ''; $('fx').appendChild(banner);
+  banner.animate([{scale:.2, opacity:0},{scale:1.15, opacity:1, offset:.15},{scale:1, offset:.25},{opacity:1, offset:.85},{opacity:0}],
+                 {duration:2600, fill:'forwards'}).onfinish = () => banner.remove();
+  for (let i = 0; i < (all ? 220 : 110); i++){
+    const bit = document.createElement('i');
+    bit.style.background = i % 3 ? COL[c] : COL[i % 6];
+    bit.style.left = '50%'; bit.style.top = '45%';
+    $('fx').appendChild(bit);
+    const x = (Math.random() - .5) * innerWidth, up = -(80 + Math.random()*innerHeight*.35);
+    bit.animate([{transform:'translate(0,0)'},
+                 {transform:`translate(${x*.7}px,${up}px) rotate(${Math.random()*360}deg)`, offset:.35},
+                 {transform:`translate(${x}px,${innerHeight*.6}px) rotate(${Math.random()*900}deg)`, opacity:0}],
+                {duration:1600 + Math.random()*1200, easing:'ease-out', fill:'forwards'}).onfinish = () => bit.remove();
+  }
+  navigator.vibrate?.(150);
+  tune();
+}
+
 /* ---------- screens ---------- */
 const PIPS = {1:[4],2:[0,8],3:[0,4,8],4:[0,2,6,8],5:[0,2,4,6,8],6:[0,2,3,5,6,8]};
 for (let i = 0; i < 9; i++) $('die').appendChild(document.createElement('i'));
-let lastRoll = 0;
+let lastRoll = 0, lastGame = -1;
 
 function line(parent, c, text, cls){
   const d = document.createElement('div'); d.className = cls;
@@ -384,15 +499,22 @@ function render(){
   if (S.phase === 'lobby'){
     $('link').value = location.origin + location.pathname + '?room=' + room;
     $('seats').textContent = '';
-    [0,1,2,3].forEach(c => line($('seats'), c,
+    JOIN_ORDER[S.size].slice().sort().forEach(c => line($('seats'), c,
       `${NAMES[c]}: ${S.players[c] ? S.players[c].name + (c === me ? ' (you)' : '') : 'empty'}`, 'seat'));
     $('start').hidden = !isHost; $('start').disabled = count < 2;
     $('waiting').hidden = isHost;
     return;
   }
 
+  const two = S.players.filter(Boolean).length === 2;
+  if (!G || G.n !== S.n || G.two !== two) build(S.n, two);
+  if (lastGame !== S.game){               // new game, or just (re)joined: no replayed hops
+    lastGame = S.game;
+    S.tokens.forEach((set,c) => set.forEach((p,i) => shown[c][i] = p));
+  }
+
   $('players').textContent = '';
-  [0,1,2,3].forEach(c => {
+  [0,1,2,3,4,5].forEach(c => {
     const p = S.players[c]; if (!p) return;
     const rank = S.ranks.indexOf(c);
     line($('players'), c, `${p.name}${c === me ? ' (you)' : ''}${rank >= 0 ? ' #' + (rank+1) : ''}${p.online ? '' : ' (offline)'}`,
@@ -434,18 +556,23 @@ $('name').value = store.get('ludo-name') || '';
 function enter(){
   if (!$('name').value.trim()) return $('name').focus(), false;
   store.set('ludo-name', $('name').value.trim());
-  if (typeof Peer === 'undefined') return notice('Could not load the networking library. Check your internet.'), false;
+  if (typeof mqtt === 'undefined' || !crypto.subtle) return notice('Could not load the networking library. Check your internet.'), false;
   $('create').disabled = $('join').disabled = true;
   return true;
 }
-$('create').onclick = () => {
+$('create').onclick = async () => {
   if (!enter()) return;
   notice('Creating room…');
+  myPid = await publicId(myToken);
   const code = Array.from(crypto.getRandomValues(new Uint8Array(6)), n => 'abcdefghjkmnpqrstuvwxyz23456789'[n % 31]).join('');
   session?.setItem('ludo-host', code);
   host(code);
 };
-$('join').onclick = () => enter() && guest();
+$('join').onclick = async () => {
+  if (!enter()) return;
+  $('join').textContent = 'Joining…';
+  myPid = await publicId(myToken); guest();
+};
 $('start').onclick = () => { startGame(); publish() };
 $('again').onclick = () => { startGame(); publish() };
 $('die').onclick = () => send({type:'roll'});
@@ -460,9 +587,10 @@ $('share').onclick = () => navigator.share({title:'Ludo', text:'Play Ludo with m
 if (location.protocol === 'file:') notice('Opened from your computer: put this file online first, or the invite link will not work for friends.');
 
 if (room){
+  $('size').hidden = true;
   if (session?.getItem('ludo-host') === room){
     const saved = JSON.parse(store.get('ludo-room-' + room) || 'null');
-    host(room, saved);                       // the host refreshed: restore the game
+    publicId(myToken).then(pid => { myPid = pid; host(room, saved) });   // host refreshed
   } else {
     $('create').hidden = true; $('join').hidden = false;
   }
