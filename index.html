@@ -17,22 +17,30 @@ button:disabled{opacity:.4;cursor:default}
 .row{display:flex;gap:8px}
 .seat{display:flex;gap:8px;align-items:center}
 .dot{width:16px;height:16px;border-radius:50%;flex:none}
-#players{display:grid;grid-template-columns:1fr 1fr;gap:6px;width:100%}
-.p{background:#ffffff99;border-radius:8px;padding:6px 8px;display:flex;gap:6px;align-items:center;border:2px solid transparent;font-size:14px;overflow:hidden;white-space:nowrap}
-.p.on{border-color:#1b2a41;background:#fff}
-#board{width:100%;max-width:min(560px,calc(100vh - 240px));min-width:300px;display:block;touch-action:manipulation}
-.tok{transition:transform .12s linear;cursor:default}
+#boxes-top,#boxes-bottom{display:flex;justify-content:space-between;width:100%;max-width:min(560px,calc(100vh - 260px));min-width:300px}
+.box{display:flex;align-items:center;gap:6px;padding:5px;border-radius:10px;border:3px solid #fff;box-shadow:0 2px 6px #0003;opacity:.55}
+.box.on{opacity:1;animation:glow .8s infinite alternate}
+@keyframes glow{to{box-shadow:0 0 0 5px #ffb300}}
+.box svg{width:30px;height:40px}
+.slot{width:58px;height:58px;border-radius:9px;background:#ffffffb0}
+#boardwrap{position:relative;width:100%;max-width:min(560px,calc(100vh - 260px));min-width:300px}
+#board{width:100%;display:block;touch-action:manipulation}
+.tok{transition:transform .12s linear}
 .tok.can{cursor:pointer}
-.tok.can .ring{animation:pulse .8s infinite alternate}
+.tok .ring{opacity:0}
+.tok.can .ring{opacity:1;animation:pulse .7s infinite alternate}
 @keyframes pulse{from{stroke-width:.06}to{stroke-width:.2}}
-#controls{display:flex;gap:14px;align-items:center;justify-content:center;width:100%}
-#die{width:72px;height:72px;border-radius:14px;background:#fff;padding:8px;display:grid;grid-template:repeat(3,1fr)/repeat(3,1fr);border:4px solid #fff}
-#die i{width:12px;height:12px;border-radius:50%;place-self:center}
+.label{font-weight:700;text-anchor:middle;dominant-baseline:central;fill:#fff}
+#die{width:58px;height:58px;border-radius:22%;background:#fff;padding:11%;display:grid;grid-template:repeat(3,1fr)/repeat(3,1fr);border:3px solid #333;flex:none}
+#die i{width:78%;aspect-ratio:1;border-radius:50%;place-self:center}
 #die i.d{background:#222}
 #die:disabled{opacity:1}
+#die:not(:disabled){box-shadow:0 0 0 4px #ffb300}
+#die.centre{position:absolute;height:auto;aspect-ratio:1;translate:-50% -50%;padding:5px}
+#die.centre i{min-height:0}
 #die.rolling{animation:spin .4s}
 @keyframes spin{to{transform:rotate(360deg)}}
-#msg{font-size:15px;min-width:180px}
+#msg{font-size:15px;text-align:center;min-height:40px}
 #notice{color:#8a4b00;text-align:center;font-size:14px}
 #fx{position:fixed;inset:0;pointer-events:none;overflow:hidden;z-index:9}
 #fx i{position:absolute;width:10px;height:14px;border-radius:2px}
@@ -68,16 +76,14 @@ button:disabled{opacity:.4;cursor:default}
 </div>
 
 <div class="screen" id="game" hidden>
-  <div id="players"></div>
-  <svg id="board"></svg>
-  <div id="controls">
+  <div id="boxes-top"></div>
+  <div id="boardwrap">
+    <svg id="board"></svg>
     <button id="die" aria-label="Roll dice"></button>
-    <div id="msg" aria-live="polite"></div>
   </div>
-  <div class="row">
-    <button id="skip" hidden>Skip offline player</button>
-    <button id="again" hidden>Play again</button>
-  </div>
+  <div id="boxes-bottom"></div>
+  <div id="msg" aria-live="polite"></div>
+  <button id="again" hidden>Play again</button>
 </div>
 
 <div style="position:fixed;bottom:6px;left:0;right:0" id="notice"></div>
@@ -87,7 +93,8 @@ button:disabled{opacity:.4;cursor:default}
 <script>
 const $ = id => document.getElementById(id);
 const NAMES = ['Red','Green','Yellow','Blue','Purple','Orange'];
-const COL = ['#e53935','#2e9e44','#fbc02d','#1e88e5','#8e24aa','#fb8c00'];
+const COL = ['#d9232e','#0b9b4b','#ffd200','#27a9f3','#8e24aa','#f7901e'];
+const SKIP_AFTER = 15000, LIVES = 3;
 const JOIN_ORDER = {4:[0,2,1,3], 5:[0,2,4,1,3], 6:[0,3,1,4,2,5]};
 // Each arm adds 13 squares to the shared track. A token's progress runs
 // 0..trackEnd on the track, then 5 home-column squares, then home.
@@ -102,10 +109,12 @@ const store = {
   set(k,v){ try{ localStorage.setItem(k,v) }catch{} }
 };
 let session; try{ session = sessionStorage }catch{}
-let myToken = session?.getItem('ludo-token') || Math.random().toString(36).slice(2) + Date.now().toString(36);
-session?.setItem('ludo-token', myToken);   // per tab, so it survives a refresh
-
 let room = new URLSearchParams(location.search).get('room');
+let myToken = session?.getItem('ludo-token') || (room && store.get('ludo-token-' + room))
+              || Math.random().toString(36).slice(2) + Date.now().toString(36);
+session?.setItem('ludo-token', myToken);
+const remember = () => store.set('ludo-token-' + room, myToken);   // same phone = same seat
+
 let isHost = false, S = null, me = -1;
 const notice = t => $('notice').textContent = t || '';
 
@@ -113,7 +122,8 @@ const notice = t => $('notice').textContent = t || '';
 const freshTokens = () => COL.map(() => [-1,-1,-1,-1]);
 function newState(size){
   return {phase:'lobby', size, n:size, players:Array(6).fill(null), tokens:freshTokens(),
-          turn:0, dice:null, shown:1, rollId:0, sixes:0, ranks:[], note:'', game:0};
+          turn:0, dice:null, shown:1, rollId:0, sixes:0, ranks:[], note:'', game:0,
+          lives:Array(6).fill(LIVES), out:[], skipIn:null};
 }
 const cellOf = (c,p) => (13*c + p) % trackLen();
 
@@ -128,7 +138,7 @@ function nextTurn(){
   S.dice = null; S.sixes = 0;
   for (let k = 1; k <= 6; k++){
     const c = (S.turn + k) % 6;
-    if (S.players[c] && !S.ranks.includes(c)){ S.turn = c; return }
+    if (S.players[c] && !S.ranks.includes(c) && !S.out.includes(c)){ S.turn = c; return }
   }
 }
 let pending;
@@ -167,7 +177,7 @@ function move(i){
     const cell = cellOf(c, t[i]);
     if (!isSafe(cell)){
       S.tokens.forEach((other, oc) => {
-        if (oc === c || !S.players[oc]) return;
+        if (oc === c || !S.players[oc] || S.out.includes(oc)) return;
         other.forEach((p, j) => {
           if (p >= 0 && p <= trackEnd() && cellOf(oc,p) === cell){
             other[j] = -1; bonus = true;
@@ -183,13 +193,31 @@ function move(i){
     if (t.every(p => p === homeAt())){
       S.ranks.push(c); bonus = false;
       S.note = `${who} finished at place ${S.ranks.length}!`;
-      const left = [0,1,2,3,4,5].filter(k => S.players[k] && !S.ranks.includes(k));
-      if (left.length === 1){ S.ranks.push(left[0]); S.phase = 'over'; S.dice = null; return }
+      if (checkOver()) return;
     }
   }
   if (bonus) S.dice = null; else nextTurn();
 }
 
+function checkOver(){
+  const left = [0,1,2,3,4,5].filter(k => S.players[k] && !S.ranks.includes(k) && !S.out.includes(k));
+  if (left.length > 1) return false;
+  S.ranks.push(...left); S.phase = 'over'; S.dice = null; S.skipIn = null;
+  return true;
+}
+// Called when an offline player's 15 seconds run out.
+function skipOffline(){
+  clearTimeout(pending);
+  const c = S.turn, who = S.players[c].name;
+  S.lives[c]--;
+  if (S.lives[c] > 0) S.note = `${who} is offline. Turn skipped, ${S.lives[c]} ${S.lives[c] === 1 ? 'life' : 'lives'} left.`;
+  else {
+    S.out.push(c); S.tokens[c] = [-1,-1,-1,-1];
+    S.note = `${who} lost all ${LIVES} lives and is out.`;
+    if (checkOver()) return;
+  }
+  nextTurn();
+}
 function startGame(){
   clearTimeout(pending);
   const joined = S.players.filter(Boolean);
@@ -269,13 +297,42 @@ function act(msg, c){
   if (msg.type === 'roll') roll();
   if (msg.type === 'move') move(msg.i);
 }
-function broadcast(){ post('/down', {type:'state', seq:lastSeq = Math.max(Date.now(), lastSeq+1), state:S}) }
+let skipAt = null;
+function broadcast(){ if (isHost) skipAt = S.skipIn === null ? null : Date.now() + S.skipIn; post('/down', {type:'state', seq:lastSeq = Math.max(Date.now(), lastSeq+1), state:S}) }
 function publish(){
   store.set('ludo-room-' + room, JSON.stringify(S));
   broadcast(); render();
 }
+let deadline = null, deadlineFor = '';
+function hostTick(){
+  const now = Date.now();
+  // If this phone was asleep, do not blame the others for the silence.
+  if (now - hostTick.last > 4000){ S.players.forEach(p => p && (lastSeen[p.pid] = now)); deadline = null }
+  hostTick.last = now;
+  let changed = false;
+  S.players.forEach((p,c) => {
+    if (!p || p.pid === myPid) return;
+    const quiet = now - (lastSeen[p.pid] || 0);
+    if (S.phase === 'lobby'){ if (quiet > 20000){ S.players[c] = null; changed = true } }
+    else if (p.online && quiet > 8000){ p.online = false; changed = true }
+  });
+  if (S.phase === 'play' && !S.players[S.turn].online){
+    const id = S.game + ':' + S.turn;
+    if (deadline === null || deadlineFor !== id){ deadline = now + SKIP_AFTER; deadlineFor = id }
+    if (now >= deadline){ deadline = null; skipOffline(); changed = true }
+  } else deadline = null;
+  S.skipIn = deadline === null ? null : deadline - now;
+  notice(links.some(l => l.connected) ? '' : 'Connecting to the game relay…');
+  changed ? publish() : (broadcast(), render());
+}
 async function host(code, saved){
-  isHost = true; room = code;
+  // Only one tab may run a room at a time.
+  if (navigator.locks){
+    const free = await new Promise(done => navigator.locks.request('ludo-' + code, {ifAvailable:true},
+      lock => { done(!!lock); return lock ? new Promise(() => {}) : null }));
+    if (!free) return notice('This game is already open in another tab on this device.');
+  }
+  isHost = true; room = code; remember(); store.set('ludo-host-' + code, '1');
   if (saved){
     S = saved;
     S.dice = null;                       // timers do not survive a refresh
@@ -288,23 +345,15 @@ async function host(code, saved){
   history.replaceState(null, '', '?room=' + code);
   render();
   await connect(handle);
-  setInterval(() => {
-    const now = Date.now();
-    let changed = false;
-    S.players.forEach((p,c) => {
-      if (!p || p.pid === myPid || now - (lastSeen[p.pid] || 0) < 20000) return;
-      if (S.phase === 'lobby'){ S.players[c] = null; changed = true }
-      else if (p.online){ p.online = false; changed = true }
-    });
-    notice(links.some(l => l.connected) ? '' : 'Connecting to the game relay…');
-    changed ? publish() : broadcast();
-  }, 2000);
+  hostTick.last = Date.now();
+  setInterval(hostTick, 1000);
 }
 
 /* ---------- guest ---------- */
 let refused = false;
 async function guest(){
   notice('Connecting…');
+  remember();
   await connect(m => {
     if (m.type === 'refused'){
       if (m.to === myPid){ refused = true; notice(m.reason) }
@@ -314,6 +363,7 @@ async function guest(){
     const mine = m.state.players.findIndex(p => p && p.pid === myPid);
     if (mine < 0) return;                 // not seated yet
     lastSeq = m.seq; lastHeard = Date.now(); S = m.state; me = mine;
+    skipAt = S.skipIn === null ? null : Date.now() + S.skipIn;
     notice(''); render();
   });
   const hello = () => {
@@ -345,11 +395,11 @@ function el(tag, attrs, parent){
 const board = $('board');
 
 // Geometry: n arms, each 3 squares wide and 6 long, around a central polygon.
-// With n = 4 this is exactly the classic 15x15 board.
+// n = 4 is the classic board with red at bottom left; 5 and 6 put red's base at the bottom.
 let G;
-function geometry(n, two){
+function geometry(n){
   const r0 = 1.5 / Math.tan(Math.PI/n);
-  const turn = two ? -Math.PI/2 : 0;      // two players: host bottom-left, opponent upper right
+  const turn = n === 4 ? -Math.PI/2 : -Math.PI/2 - Math.PI/n;
   const dir = k => { const a = Math.PI + 2*Math.PI*k/n + turn; return [Math.cos(a), Math.sin(a)] };
   const at = (k,u,r) => { const [x,y] = dir(k); return [x*r - y*u, y*r + x*u] };
   const cell = (k,u,v) => at(k, u, r0 + v + .5);
@@ -359,59 +409,118 @@ function geometry(n, two){
     for (let v = 0; v <= 5; v++) track.push({k:(k+1)%n, u:-1, v});
     track.push({k:(k+1)%n, u:0, v:5}, {k:(k+1)%n, u:1, v:5});
   }
-  const yard = k => {                     // the space between arm k and the next one
+  const base = k => {                     // the home area between arm k and the next one
     const a = dir(k), b = dir((k+1)%n), c = at(k, 1.5, r0);
     const p = (i,j) => [c[0] + a[0]*i + b[0]*j, c[1] + a[1]*i + b[1]*j];
-    return {outer:[p(0,0),p(6,0),p(6,6),p(0,6)], inner:[p(1,1),p(5,1),p(5,5),p(1,5)],
-            spots:[p(2,2),p(4,2),p(2,4),p(4,4)]};
+    if (n === 4) return {shape:[p(0,0),p(6,0),p(6,6),p(0,6)], inner:[p(1,1),p(5,1),p(5,5),p(1,5)],
+                         spots:[p(2,2),p(4,2),p(2,4),p(4,4)], mid:p(3,3)};
+    const tri = [p(0,0),p(6,0),p(0,6)], mid = p(2,2);
+    const toward = (q,f) => [mid[0] + (q[0]-mid[0])*f, mid[1] + (q[1]-mid[1])*f];
+    const half = Math.PI/n;               // direction from centre out through this base
+    const len = Math.hypot(a[0]+b[0], a[1]+b[1]), out = [(a[0]+b[0])/len, (a[1]+b[1])/len];
+    const edge = [(tri[1][0]+tri[2][0])/2, (tri[1][1]+tri[2][1])/2];
+    let angle = Math.atan2(out[1], out[0])*180/Math.PI - 90;
+    if (Math.cos(angle*Math.PI/180) < -.01) angle += 180;     // keep names the right way up
+    return {shape:tri, inner:tri.map(q => toward(q,.74)), spots:[mid, ...tri.map(q => toward(q,.4))], mid,
+            bar:{x:edge[0] + out[0]*.55, y:edge[1] + out[1]*.55, angle, w:12*Math.sin(half)}};
   };
-  return {n, two, r0, dir, at, cell, track, yard};
+  return {n, r0, dir, at, cell, track, base};
 }
 const pts = list => list.map(p => p.join()).join(' ');
-const poly = (list, fill, parent) => el('polygon', {points:pts(list), fill, stroke:'#555', 'stroke-width':.04}, parent || board);
+const poly = (list, fill, parent) => el('polygon', {points:pts(list), fill, stroke:'#444', 'stroke-width':.05, 'stroke-linejoin':'round'}, parent || board);
 const square = (k,u,v,fill) => poly([[u-.5,v],[u+.5,v],[u+.5,v+1],[u-.5,v+1]].map(([a,b]) => G.at(k, a, G.r0+b)), fill);
-function star([x,y], fill){
-  poly([...Array(10)].map((_,i) => {
-    const r = i % 2 ? .17 : .4, a = Math.PI*i/5 - Math.PI/2;
+function star([x,y]){
+  const p = poly([...Array(10)].map((_,i) => {
+    const r = i % 2 ? .18 : .42, a = Math.PI*i/5 - Math.PI/2;
     return [x + r*Math.cos(a), y + r*Math.sin(a)];
-  }), fill);
+  }), '#fff');
+  p.setAttribute('stroke', '#999'); p.setAttribute('stroke-width', '.08');
 }
-let toks = [];
-function build(n, two){
-  G = geometry(n, two);
+const PIN = 'M0,.32C-.08,.1 -.35,-.06 -.35,-.29A.35,.35 0 1 1 .35,-.29C.35,-.06 .08,.1 0,.32Z';
+function pin(col, parent){
+  el('path', {d:PIN, fill:'#fff', stroke:'#333', 'stroke-width':.05}, parent);
+  el('circle', {cy:-.29, r:.21, fill:col}, parent);
+}
+let toks = [], labels = [];
+function build(n){
+  G = geometry(n);
   board.textContent = '';
-  G.track.forEach(({k,u,v}, i) => {
-    const start = i % 13 === 0;
-    square(k, u, v, start ? COL[i/13] : '#fff');
-    if (isSafe(i)) star(G.cell(k,u,v), start ? '#fff' : '#bbb');
-  });
   const all = [];
+  G.track.forEach(({k,u,v}, i) => {
+    square(k, u, v, i % 13 === 0 ? COL[i/13] : '#fff');
+    if (isSafe(i) && i % 13) star(G.cell(k,u,v));
+  });
+  labels = [];
   for (let k = 0; k < n; k++){
     for (let v = 0; v < 5; v++) square(k, 0, v, COL[k]);
-    const y = G.yard(k);
-    poly(y.outer, COL[k]); poly(y.inner, '#fff');
-    y.spots.forEach(([cx,cy]) => el('circle', {cx, cy, r:.6, fill:COL[k]}, board));
+    // arrow showing where this colour turns into its home column
+    const [ax,ay] = G.cell(k,0,5), [dx,dy] = G.dir(k);
+    el('path', {d:'M.35,0H-.3M-.05,-.25L-.3,0L-.05,.25', fill:'none', stroke:COL[k], 'stroke-width':.12,
+                transform:`translate(${ax},${ay}) rotate(${Math.atan2(dy,dx)*180/Math.PI})`}, board);
+    const b = G.base(k);
+    poly(b.shape, COL[k]); poly(b.inner, '#fff');
+    b.spots.forEach(([cx,cy]) => el('circle', {cx, cy, r:n === 4 ? .6 : .48, fill:COL[k]}, board));
     poly([[0,0], G.at(k,-1.5,G.r0), G.at(k,1.5,G.r0)], COL[k]);
-    all.push(...y.outer, G.at(k,-1.5,G.r0+6), G.at(k,1.5,G.r0+6));
+    all.push(...b.shape, G.at(k,-1.5,G.r0+6), G.at(k,1.5,G.r0+6));
+
+    // name plate next to the home base
+    let x, y, angle = 0, w;
+    if (b.bar){ ({x,y,angle,w} = b.bar); w *= .95 }
+    else { [x,y] = b.mid; y += y > 0 ? 2.5 : -2.5; w = 5.6 }
+    const g = el('g', {transform:`translate(${x},${y}) rotate(${angle})`}, board);
+    const plate = el('rect', {x:-w/2, y:-.45, width:w, height:.9, rx:.25, fill:COL[k], stroke:'#fff', 'stroke-width':.07}, g);
+    const text = el('text', {class:'label', 'font-size':.6}, g);
+    labels.push({g, plate, text, w});
+    if (b.bar){
+      const a = angle*Math.PI/180;
+      for (const s of [-1,1]) for (const h of [-.5,.5])
+        all.push([x + s*w/2*Math.cos(a) - h*Math.sin(a), y + s*w/2*Math.sin(a) + h*Math.cos(a)]);
+    }
   }
   const xs = all.map(p => p[0]), ys = all.map(p => p[1]);
-  const x = Math.min(...xs), y = Math.min(...ys);
-  board.setAttribute('viewBox', `${x-.1} ${y-.1} ${Math.max(...xs)-x+.2} ${Math.max(...ys)-y+.2}`);
+  const x = Math.min(...xs)-.2, y = Math.min(...ys)-.2, w = Math.max(...xs)-x+.2, h = Math.max(...ys)-y+.2;
+  board.setAttribute('viewBox', `${x} ${y} ${w} ${h}`);
+  G.view = {x,y,w,h};
   toks = COL.slice(0,n).map((col,c) => [0,1,2,3].map(i => {
     const g = el('g', {class:'tok'}, board);
-    el('circle', {class:'ring', r:.38, fill:'#fff', stroke:'#222', 'stroke-width':.06}, g);
-    el('circle', {r:.3, fill:col, stroke:'#222', 'stroke-width':.04}, g);
-    el('circle', {r:.09, fill:'#fff'}, g);
+    el('circle', {r:.55, fill:'transparent'}, g);                        // bigger tap target
+    el('ellipse', {class:'ring', cy:.27, rx:.4, ry:.2, fill:'#fff', stroke:'#222', 'stroke-width':.06}, g);
+    el('ellipse', {cy:.3, rx:.22, ry:.1, fill:col, stroke:'#333', 'stroke-width':.04}, g);
+    pin(col, g);
     g.addEventListener('click', () => g.classList.contains('can') && send({type:'move', i}));
     return g;
   }));
 }
+function drawLabels(){
+  labels.forEach(({g,plate,text,w}, c) => {
+    const p = S.players[c];
+    g.style.display = p ? '' : 'none';
+    if (!p) return;
+    const hearts = '♥'.repeat(S.lives[c]) + '♡'.repeat(LIVES - S.lives[c]);
+    const rank = S.ranks.indexOf(c);
+    let t = `${p.name}${c === me ? ' (you)' : ''} ${hearts}`, fill = COL[c];
+    if (S.out.includes(c)){ t = 'OUT'; fill = '#555' }
+    else if (rank >= 0) t = `🏆 ${p.name} #${rank+1}`;
+    else if (!p.online){
+      const secs = c === S.turn && skipAt ? ` ${Math.max(0, Math.ceil((skipAt - Date.now())/1000))}s` : '';
+      t = `OFFLINE ${hearts}${secs}`; fill = '#444';
+    }
+    plate.setAttribute('fill', fill);
+    text.style.fill = fill === COL[2] ? '#222' : '#fff';
+    text.textContent = t;
+    text.removeAttribute('textLength');
+    if (text.getComputedTextLength() > w - .3){
+      text.setAttribute('textLength', w - .3); text.setAttribute('lengthAdjust', 'spacingAndGlyphs');
+    }
+  });
+}
+setInterval(() => { if (S && G && S.phase === 'play') drawLabels() }, 500);
 
 // shown[] trails the real position so tokens hop square by square.
 const shown = freshTokens();
 function point(c, i, p){
-  if (p === -1) return G.yard(c).spots[i];
-  if (p === homeAt()) return G.at(c, (i%2 - .5)*.35, G.r0*.6 + (i>1 ? .2 : -.15));
+  if (p === -1) return G.base(c).spots[i];
+  if (p === homeAt()) return G.at(c, (i%2 - .5)*.35, G.r0*(G.n === 4 ? .6 : .82) + (i>1 ? .2 : -.15));
   if (p > trackEnd()) return G.cell(c, 0, 4 - (p - trackEnd() - 1));
   const {k,u,v} = G.track[cellOf(c,p)];
   return G.cell(k,u,v);
@@ -419,15 +528,19 @@ function point(c, i, p){
 function place(){
   const groups = {};
   toks.forEach((set,c) => set.forEach((g,i) => {
-    g.style.display = S?.players[c] ? '' : 'none';
+    g.style.display = S.players[c] && !S.out.includes(c) ? '' : 'none';
     const pt = point(c, i, shown[c][i]);
     (groups[pt.join()] ||= []).push({g, pt});
   }));
   Object.values(groups).forEach(list => list.forEach(({g,pt}, n) => {
     const many = list.length > 1, a = 2*Math.PI*n/list.length;
     const x = pt[0] + (many ? .22*Math.cos(a) : 0), y = pt[1] + (many ? .22*Math.sin(a) : 0);
-    g.style.transform = `translate(${x}px,${y}px) scale(${many ? .68 : 1})`;
+    g.style.transform = `translate(${x}px,${y}px) scale(${many ? .72 : 1})`;
+    g.dataset.y = y;
   }));
+  // pins lower on the board overlap those above; movable ones go on top
+  const order = toks.flat().sort((a,b) => (a.classList.contains('can') - b.classList.contains('can')) || a.dataset.y - b.dataset.y);
+  if (order.some((g,i) => board.children[board.children.length - order.length + i] !== g)) order.forEach(g => board.appendChild(g));
 }
 setInterval(() => {
   if (!S || !G || S.phase === 'lobby') return;
@@ -489,6 +602,41 @@ function line(parent, c, text, cls){
   const dot = document.createElement('span'); dot.className = 'dot'; dot.style.background = COL[c];
   d.append(dot, document.createTextNode(text)); parent.appendChild(d);
 }
+// Four-player board: a dice box beside each home base. Bigger boards: dice in the middle.
+let boxes = [];
+function buildBoxes(){
+  const die = $('die');
+  die.remove();
+  $('boxes-top').textContent = $('boxes-bottom').textContent = '';
+  boxes = [];
+  if (S.n !== 4){ $('boardwrap').appendChild(die); die.className = 'centre'; die.style.cssText = ''; return }
+  die.className = '';
+  for (const [row, colours] of [['boxes-top',[1,2]], ['boxes-bottom',[0,3]]])
+    colours.forEach((c, side) => {
+      const box = document.createElement('div'); box.className = 'box'; box.style.background = COL[c];
+      const icon = el('svg', {viewBox:'-.45 -.75 .9 1.2'}); pin(COL[c], icon);
+      const slot = document.createElement('div'); slot.className = 'slot';
+      box.append(icon, slot);
+      if (side) box.style.flexDirection = 'row-reverse';
+      $(row).appendChild(box); boxes[c] = {box, slot};
+    });
+  boxes[0].slot.appendChild(die);
+}
+function placeDie(){
+  const die = $('die');
+  boxes.forEach((b,c) => {
+    b.box.style.visibility = S.players[c] ? '' : 'hidden';
+    b.box.classList.toggle('on', S.phase === 'play' && c === S.turn);
+  });
+  if (S.n === 4){
+    const slot = boxes[S.turn].slot;
+    if (die.parentNode !== slot) slot.appendChild(die);
+  } else {
+    const {x,y,w,h} = G.view;
+    die.style.left = -x/w*100 + '%'; die.style.top = -y/h*100 + '%';
+    die.style.width = G.r0*1.25/w*100 + '%';
+  }
+}
 function render(){
   if (!S) return;
   $('home').hidden = true;
@@ -506,36 +654,24 @@ function render(){
     return;
   }
 
-  const two = S.players.filter(Boolean).length === 2;
-  if (!G || G.n !== S.n || G.two !== two) build(S.n, two);
+  if (!G || G.n !== S.n){ build(S.n); buildBoxes() }
   if (lastGame !== S.game){               // new game, or just (re)joined: no replayed hops
     lastGame = S.game;
     S.tokens.forEach((set,c) => set.forEach((p,i) => shown[c][i] = p));
   }
 
-  $('players').textContent = '';
-  [0,1,2,3,4,5].forEach(c => {
-    const p = S.players[c]; if (!p) return;
-    const rank = S.ranks.indexOf(c);
-    line($('players'), c, `${p.name}${c === me ? ' (you)' : ''}${rank >= 0 ? ' #' + (rank+1) : ''}${p.online ? '' : ' (offline)'}`,
-         'p' + (S.phase === 'play' && c === S.turn ? ' on' : ''));
-  });
-
   const mine = S.phase === 'play' && S.turn === me;
   [...$('die').children].forEach((dot,i) => dot.className = PIPS[S.shown].includes(i) ? 'd' : '');
   $('die').disabled = !(mine && S.dice === null);
-  $('die').style.borderColor = S.phase === 'play' ? COL[S.turn] : '#fff';
+  $('die').style.borderColor = S.phase === 'play' ? COL[S.turn] : '#333';
+  placeDie();
   if (S.rollId !== lastRoll){
     lastRoll = S.rollId;
     $('die').classList.remove('rolling'); void $('die').offsetWidth; $('die').classList.add('rolling');
   }
 
   const can = mine && S.dice ? movable(me, S.dice) : [];
-  toks.forEach((set,c) => set.forEach((g,i) => {
-    const on = c === me && can.includes(i);
-    g.classList.toggle('can', on);
-    if (on) board.appendChild(g);           // draw movable tokens on top
-  }));
+  toks.forEach((set,c) => set.forEach((g,i) => g.classList.toggle('can', c === me && can.includes(i))));
 
   let msg;
   if (S.phase === 'over') msg = `${S.players[S.ranks[0]].name} wins! 🏆`;
@@ -544,8 +680,9 @@ function render(){
                         : `${S.players[S.turn].name}'s turn.`;
     msg = `${S.note} ${prompt}`;
   }
+  if (S.out.includes(me) && S.phase === 'play') msg = `You are out of lives. You can watch. ${S.note}`;
   $('msg').textContent = msg;
-  $('skip').hidden = !(isHost && S.phase === 'play' && !S.players[S.turn].online);
+  drawLabels();
   $('again').hidden = !(isHost && S.phase === 'over');
   place();
 }
@@ -576,7 +713,6 @@ $('join').onclick = async () => {
 $('start').onclick = () => { startGame(); publish() };
 $('again').onclick = () => { startGame(); publish() };
 $('die').onclick = () => send({type:'roll'});
-$('skip').onclick = () => { clearTimeout(pending); nextTurn(); S.note = 'Turn skipped.'; publish() };
 $('copy').onclick = async () => {
   try{ await navigator.clipboard.writeText($('link').value) }catch{ $('link').select(); document.execCommand('copy') }
   $('copy').textContent = 'Copied ✓';
@@ -588,11 +724,12 @@ if (location.protocol === 'file:') notice('Opened from your computer: put this f
 
 if (room){
   $('size').hidden = true;
-  if (session?.getItem('ludo-host') === room){
+  if (session?.getItem('ludo-host') === room || store.get('ludo-host-' + room)){
     const saved = JSON.parse(store.get('ludo-room-' + room) || 'null');
-    publicId(myToken).then(pid => { myPid = pid; host(room, saved) });   // host refreshed
+    publicId(myToken).then(pid => { myPid = pid; host(room, saved) });   // host came back
   } else {
     $('create').hidden = true; $('join').hidden = false;
+    if (store.get('ludo-token-' + room) && store.get('ludo-name')) $('join').click();   // rejoin at once
   }
 }
 </script>
