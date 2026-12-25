@@ -1,0 +1,472 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ludo with Friends</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:system-ui,sans-serif;background:#1d2b53;color:#fff;min-height:100vh;display:flex;justify-content:center;padding:12px}
+.screen{width:100%;max-width:560px;display:flex;flex-direction:column;gap:12px;align-items:center}
+[hidden]{display:none!important}
+h1{font-size:28px;margin-top:8px}
+.card{background:#fff;color:#222;border-radius:14px;padding:16px;width:100%;display:flex;flex-direction:column;gap:10px}
+input{font-size:16px;padding:10px;border:1px solid #bbb;border-radius:8px;width:100%}
+button{font-size:16px;font-weight:600;padding:10px 16px;border:0;border-radius:8px;background:#1d2b53;color:#fff;cursor:pointer}
+button:disabled{opacity:.4;cursor:default}
+.row{display:flex;gap:8px}
+.seat{display:flex;gap:8px;align-items:center}
+.dot{width:16px;height:16px;border-radius:50%;flex:none}
+#players{display:grid;grid-template-columns:1fr 1fr;gap:6px;width:100%}
+.p{background:#ffffff1c;border-radius:8px;padding:6px 8px;display:flex;gap:6px;align-items:center;border:2px solid transparent;font-size:14px;overflow:hidden;white-space:nowrap}
+.p.on{border-color:#fff;background:#ffffff38}
+#board{width:100%;max-width:min(560px,calc(100vh - 230px));min-width:300px;display:block;background:#fff;border-radius:6px;touch-action:manipulation}
+.tok{transition:transform .12s linear;cursor:default}
+.tok.can{cursor:pointer}
+.tok.can .ring{animation:pulse .8s infinite alternate}
+@keyframes pulse{from{stroke-width:.06}to{stroke-width:.2}}
+#controls{display:flex;gap:14px;align-items:center;justify-content:center;width:100%}
+#die{width:72px;height:72px;border-radius:14px;background:#fff;padding:8px;display:grid;grid-template:repeat(3,1fr)/repeat(3,1fr);border:4px solid #fff}
+#die i{width:12px;height:12px;border-radius:50%;place-self:center}
+#die i.d{background:#222}
+#die:disabled{opacity:1}
+#die.rolling{animation:spin .4s}
+@keyframes spin{to{transform:rotate(360deg)}}
+#msg{font-size:15px;min-width:180px}
+#notice{color:#ffd666;text-align:center;font-size:14px}
+</style>
+</head>
+<body>
+
+<div class="screen" id="home">
+  <h1>🎲 Ludo with Friends</h1>
+  <div class="card">
+    <input id="name" maxlength="14" placeholder="Your name">
+    <button id="create">Create a game</button>
+    <button id="join" hidden>Accept invite and join</button>
+  </div>
+</div>
+
+<div class="screen" id="lobby" hidden>
+  <h1>Waiting room</h1>
+  <div class="card">
+    <b>Invite your friends</b>
+    <div class="row"><input id="link" readonly><button id="copy">Copy</button></div>
+    <button id="share">Share invite</button>
+    <div id="seats"></div>
+    <button id="start" disabled>Start game</button>
+    <span id="waiting" hidden>Waiting for the host to start…</span>
+  </div>
+</div>
+
+<div class="screen" id="game" hidden>
+  <div id="players"></div>
+  <svg id="board" viewBox="0 0 15 15"></svg>
+  <div id="controls">
+    <button id="die" aria-label="Roll dice"></button>
+    <div id="msg" aria-live="polite"></div>
+  </div>
+  <div class="row">
+    <button id="skip" hidden>Skip offline player</button>
+    <button id="again" hidden>Play again</button>
+  </div>
+</div>
+
+<div style="position:fixed;bottom:6px;left:0;right:0" id="notice"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const NAMES = ['Red','Green','Yellow','Blue'];
+const COL = ['#e53935','#2e9e44','#fbc02d','#1e88e5'];
+const JOIN_ORDER = [0,2,1,3];            // 2 players sit opposite each other
+const START = [0,13,26,39];
+const SAFE = [0,8,13,21,26,34,39,47];
+const HOME = 56;                          // 0-50 shared track, 51-55 home column, 56 home
+
+// The 52 squares of the shared track as [column,row], clockwise from Red's start.
+const TRACK = [
+ [1,6],[2,6],[3,6],[4,6],[5,6],[6,5],[6,4],[6,3],[6,2],[6,1],[6,0],[7,0],[8,0],
+ [8,1],[8,2],[8,3],[8,4],[8,5],[9,6],[10,6],[11,6],[12,6],[13,6],[14,6],[14,7],[14,8],
+ [13,8],[12,8],[11,8],[10,8],[9,8],[8,9],[8,10],[8,11],[8,12],[8,13],[8,14],[7,14],[6,14],
+ [6,13],[6,12],[6,11],[6,10],[6,9],[5,8],[4,8],[3,8],[2,8],[1,8],[0,8],[0,7],[0,6]];
+const LANE = [
+ i => [1+i,7], i => [7,1+i], i => [13-i,7], i => [7,13-i]];
+const YARD = [[0,0],[9,0],[9,9],[0,9]];
+const SPOTS = [[2,2],[4,2],[2,4],[4,4]];
+const CENTRE = [[6.55,7.5],[7.5,6.55],[8.45,7.5],[7.5,8.45]];
+
+/* ---------- identity and storage ---------- */
+const store = {
+  get(k){ try{ return localStorage.getItem(k) }catch{ return null } },
+  set(k,v){ try{ localStorage.setItem(k,v) }catch{} }
+};
+let session; try{ session = sessionStorage }catch{}
+let myToken = session?.getItem('ludo-token') || Math.random().toString(36).slice(2) + Date.now().toString(36);
+session?.setItem('ludo-token', myToken);   // per tab, so it survives a refresh
+
+let room = new URLSearchParams(location.search).get('room');
+let peer, isHost = false, hostConn, conns = [], S = null, me = -1;
+const notice = t => $('notice').textContent = t || '';
+const peerOpts = () => window.PEER_OPTS || {};
+
+/* ---------- game rules (run only on the host) ---------- */
+const freshTokens = () => [0,1,2,3].map(() => [-1,-1,-1,-1]);
+function newState(){
+  return {phase:'lobby', players:[null,null,null,null], tokens:freshTokens(),
+          turn:0, dice:null, shown:1, rollId:0, sixes:0, ranks:[], note:''};
+}
+const cellOf = (c,p) => (START[c] + p) % 52;
+
+function movable(c, d){
+  return [0,1,2,3].filter(i => {
+    const p = S.tokens[c][i];
+    if (p === -1) return d === 6;
+    return p + d <= HOME;
+  });
+}
+function nextTurn(){
+  S.dice = null; S.sixes = 0;
+  for (let k = 1; k <= 4; k++){
+    const c = (S.turn + k) % 4;
+    if (S.players[c] && !S.ranks.includes(c)){ S.turn = c; return }
+  }
+}
+let pending;
+function later(fn, ms){ clearTimeout(pending); pending = setTimeout(() => { fn(); publish() }, ms) }
+
+function roll(){
+  if (S.phase !== 'play' || S.dice !== null) return;
+  const d = 1 + crypto.getRandomValues(new Uint32Array(1))[0] % 6;
+  S.dice = S.shown = d; S.rollId++;
+  const c = S.turn, who = S.players[c].name;
+  S.sixes = d === 6 ? S.sixes + 1 : 0;
+  if (S.sixes === 3){
+    S.note = `${who} rolled three sixes in a row. Turn lost.`;
+    S.dice = 0;                       // 0 = locked while the message shows
+    return later(nextTurn, 1400);
+  }
+  const m = movable(c, d);
+  if (!m.length){
+    S.note = `${who} rolled ${d}. No move possible.`;
+    return later(() => { d === 6 ? S.dice = null : nextTurn() }, 1200);
+  }
+  S.note = `${who} rolled ${d}.`;
+  // Move automatically when there is no real choice.
+  if (new Set(m.map(i => S.tokens[c][i])).size === 1) later(() => move(m[0]), 600);
+}
+
+function move(i){
+  const c = S.turn, d = S.dice;
+  if (S.phase !== 'play' || !d || !movable(c,d).includes(i)) return;
+  clearTimeout(pending);
+  const t = S.tokens[c], who = S.players[c].name;
+  t[i] = t[i] === -1 ? 0 : t[i] + d;
+  let bonus = d === 6;
+
+  if (t[i] <= 50){
+    const cell = cellOf(c, t[i]);
+    if (!SAFE.includes(cell)){
+      S.tokens.forEach((other, oc) => {
+        if (oc === c || !S.players[oc]) return;
+        other.forEach((p, j) => {
+          if (p >= 0 && p <= 50 && cellOf(oc,p) === cell){
+            other[j] = -1; bonus = true;
+            S.note = `${who} captured ${S.players[oc].name}'s token! Roll again.`;
+          }
+        });
+      });
+    }
+  }
+  if (t[i] === HOME){
+    bonus = true;
+    S.note = `${who} got a token home!`;
+    if (t.every(p => p === HOME)){
+      S.ranks.push(c); bonus = false;
+      S.note = `${who} finished at place ${S.ranks.length}!`;
+      const left = [0,1,2,3].filter(k => S.players[k] && !S.ranks.includes(k));
+      if (left.length === 1){ S.ranks.push(left[0]); S.phase = 'over'; S.dice = null; return }
+    }
+  }
+  if (bonus) S.dice = null; else nextTurn();
+}
+
+function startGame(){
+  clearTimeout(pending);
+  const players = S.players;
+  S = newState(); S.players = players; S.phase = 'play';
+  S.turn = players.findIndex(Boolean);
+}
+
+/* ---------- host networking ---------- */
+function handle(msg, conn){
+  if (!msg || typeof msg !== 'object') return;
+  if (msg.type === 'hello'){
+    const token = String(msg.token);
+    let c = S.players.findIndex(p => p && p.token === token);
+    if (c < 0){
+      if (S.phase !== 'lobby') return conn.send({type:'refused', reason:'This game has already started.'});
+      c = JOIN_ORDER.find(k => !S.players[k]);
+      if (c === undefined) return conn.send({type:'refused', reason:'This game already has 4 players.'});
+    }
+    S.players[c] = {token, name:String(msg.name).slice(0,14) || NAMES[c], online:true};
+    conn.color = c;
+    if (!conns.includes(conn)) conns.push(conn);
+  } else {
+    act(msg, conn.color);
+  }
+  publish();
+}
+function act(msg, c){
+  if (S.phase !== 'play' || c !== S.turn) return;
+  if (msg.type === 'roll') roll();
+  if (msg.type === 'move') move(msg.i);
+}
+function publish(){
+  store.set('ludo-room-' + room, JSON.stringify(S));
+  // Never send other players' rejoin tokens to guests.
+  const safe = {...S, players:S.players.map(p => p && {name:p.name, online:p.online})};
+  conns.forEach(c => c.open && c.send({type:'state', state:safe, you:c.color}));
+  render();
+}
+
+function host(code, saved){
+  isHost = true; room = code;
+  peer = new Peer('kludo-' + code, peerOpts());
+  peer.on('open', () => {
+    notice('');
+    if (saved){
+      S = saved;
+      S.players.forEach((p,c) => { if (p) p.online = p.token === myToken });
+      // Timers do not survive a refresh, so let the current player roll again.
+      S.dice = null;
+    } else {
+      S = newState();
+      S.players[0] = {token:myToken, name:myName(), online:true};
+    }
+    me = S.players.findIndex(p => p && p.token === myToken);
+    history.replaceState(null, '', '?room=' + code);
+    publish();
+  });
+  peer.on('connection', conn => {
+    conn.on('data', m => handle(m, conn));
+    conn.on('close', () => {
+      conns = conns.filter(x => x !== conn);
+      const p = S.players[conn.color];
+      if (!p || conns.some(x => x.color === conn.color)) return;
+      if (S.phase === 'lobby') S.players[conn.color] = null; else p.online = false;
+      publish();
+    });
+  });
+  peer.on('disconnected', () => !peer.destroyed && peer.reconnect());
+  peer.on('error', e => {
+    if (e.type === 'unavailable-id'){ notice('Reopening your room…'); peer.destroy(); setTimeout(() => host(code, saved), 3000) }
+    else notice('Connection problem: ' + e.type);
+  });
+}
+
+/* ---------- guest networking ---------- */
+let refused = false, retry;
+function guest(){
+  peer?.destroy();
+  notice('Connecting…');
+  const p = peer = new Peer(peerOpts());
+  const again = why => {
+    if (refused || p !== peer) return;
+    notice(why); clearTimeout(retry); retry = setTimeout(guest, 3000);
+  };
+  p.on('open', () => {
+    hostConn = p.connect('kludo-' + room, {reliable:true});
+    hostConn.on('open', () => { notice(''); hostConn.send({type:'hello', token:myToken, name:myName()}) });
+    hostConn.on('data', m => {
+      if (m.type === 'refused'){ refused = true; return notice(m.reason) }
+      S = m.state; me = m.you; render();
+    });
+    hostConn.on('close', () => again('Lost the host. Reconnecting…'));
+  });
+  p.on('error', () => again('Cannot reach the host. Ask them to keep the game open. Retrying…'));
+}
+const send = msg => {
+  if (isHost){ act(msg, me); publish() }
+  else if (hostConn?.open) hostConn.send(msg);
+};
+
+/* ---------- drawing ---------- */
+const NS = 'http://www.w3.org/2000/svg';
+function el(tag, attrs, parent){
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  parent?.appendChild(e); return e;
+}
+const board = $('board');
+const sq = (x,y,fill) => el('rect', {x, y, width:1, height:1, fill, stroke:'#555', 'stroke-width':.03}, board);
+function star(x,y,fill){
+  const pts = [...Array(10)].map((_,i) => {
+    const r = i % 2 ? .17 : .4, a = Math.PI * i / 5 - Math.PI / 2;
+    return `${x + r*Math.cos(a)},${y + r*Math.sin(a)}`;
+  }).join(' ');
+  el('polygon', {points:pts, fill, stroke:'#555', 'stroke-width':.03}, board);
+}
+TRACK.forEach(([x,y], i) => {
+  const s = START.indexOf(i);
+  sq(x, y, s >= 0 ? COL[s] : '#fff');
+  if (SAFE.includes(i)) star(x+.5, y+.5, s >= 0 ? '#fff' : '#bbb');
+});
+COL.forEach((col, c) => {
+  for (let i = 0; i < 5; i++) sq(...LANE[c](i), col);
+  const [x,y] = YARD[c];
+  el('rect', {x, y, width:6, height:6, fill:col, stroke:'#555', 'stroke-width':.04}, board);
+  el('rect', {x:x+1, y:y+1, width:4, height:4, rx:.3, fill:'#fff'}, board);
+  SPOTS.forEach(([a,b]) => el('circle', {cx:x+a, cy:y+b, r:.6, fill:col}, board));
+});
+['6,6 7.5,7.5 6,9','6,6 9,6 7.5,7.5','9,6 9,9 7.5,7.5','6,9 7.5,7.5 9,9']
+  .forEach((pts,c) => el('polygon', {points:pts, fill:COL[c], stroke:'#555', 'stroke-width':.03}, board));
+
+const toks = COL.map((col,c) => [0,1,2,3].map(i => {
+  const g = el('g', {class:'tok'}, board);
+  el('circle', {class:'ring', r:.38, fill:'#fff', stroke:'#222', 'stroke-width':.06}, g);
+  el('circle', {r:.3, fill:col, stroke:'#222', 'stroke-width':.04}, g);
+  el('circle', {r:.09, fill:'#fff'}, g);
+  g.addEventListener('click', () => g.classList.contains('can') && send({type:'move', i}));
+  return g;
+}));
+
+// shown[] trails the real position so tokens hop square by square.
+const shown = freshTokens();
+function point(c, i, p){
+  if (p === -1){ const [a,b] = SPOTS[i]; return [YARD[c][0]+a, YARD[c][1]+b] }
+  if (p === HOME){ const [x,y] = CENTRE[c]; return [x + (i%2 - .5)*.3, y + (i>1 ? .15 : -.15)] }
+  const [x,y] = p <= 50 ? TRACK[cellOf(c,p)] : LANE[c](p - 51);
+  return [x+.5, y+.5];
+}
+function place(){
+  const groups = {};
+  toks.forEach((set,c) => set.forEach((g,i) => {
+    g.style.display = S?.players[c] ? '' : 'none';
+    const pt = point(c, i, shown[c][i]);
+    (groups[pt.join()] ||= []).push({g, pt});
+  }));
+  Object.values(groups).forEach(list => list.forEach(({g,pt}, n) => {
+    const many = list.length > 1, a = 2*Math.PI*n/list.length;
+    const x = pt[0] + (many ? .22*Math.cos(a) : 0), y = pt[1] + (many ? .22*Math.sin(a) : 0);
+    g.style.transform = `translate(${x}px,${y}px) scale(${many ? .68 : 1})`;
+  }));
+}
+setInterval(() => {
+  if (!S) return;
+  let changed = false;
+  S.tokens.forEach((set,c) => set.forEach((p,i) => {
+    const s = shown[c][i];
+    if (s === p) return;
+    shown[c][i] = (p < s || s === -1) ? p : s + 1;
+    changed = true;
+  }));
+  if (changed) place();
+}, 130);
+
+/* ---------- screens ---------- */
+const PIPS = {1:[4],2:[0,8],3:[0,4,8],4:[0,2,6,8],5:[0,2,4,6,8],6:[0,2,3,5,6,8]};
+for (let i = 0; i < 9; i++) $('die').appendChild(document.createElement('i'));
+let lastRoll = 0;
+
+function line(parent, c, text, cls){
+  const d = document.createElement('div'); d.className = cls;
+  const dot = document.createElement('span'); dot.className = 'dot'; dot.style.background = COL[c];
+  d.append(dot, document.createTextNode(text)); parent.appendChild(d);
+}
+function render(){
+  if (!S) return;
+  $('home').hidden = true;
+  $('lobby').hidden = S.phase !== 'lobby';
+  $('game').hidden = S.phase === 'lobby';
+  const count = S.players.filter(Boolean).length;
+
+  if (S.phase === 'lobby'){
+    $('link').value = location.origin + location.pathname + '?room=' + room;
+    $('seats').textContent = '';
+    [0,1,2,3].forEach(c => line($('seats'), c,
+      `${NAMES[c]}: ${S.players[c] ? S.players[c].name + (c === me ? ' (you)' : '') : 'empty'}`, 'seat'));
+    $('start').hidden = !isHost; $('start').disabled = count < 2;
+    $('waiting').hidden = isHost;
+    return;
+  }
+
+  $('players').textContent = '';
+  [0,1,2,3].forEach(c => {
+    const p = S.players[c]; if (!p) return;
+    const rank = S.ranks.indexOf(c);
+    line($('players'), c, `${p.name}${c === me ? ' (you)' : ''}${rank >= 0 ? ' #' + (rank+1) : ''}${p.online ? '' : ' (offline)'}`,
+         'p' + (S.phase === 'play' && c === S.turn ? ' on' : ''));
+  });
+
+  const mine = S.phase === 'play' && S.turn === me;
+  [...$('die').children].forEach((dot,i) => dot.className = PIPS[S.shown].includes(i) ? 'd' : '');
+  $('die').disabled = !(mine && S.dice === null);
+  $('die').style.borderColor = S.phase === 'play' ? COL[S.turn] : '#fff';
+  if (S.rollId !== lastRoll){
+    lastRoll = S.rollId;
+    $('die').classList.remove('rolling'); void $('die').offsetWidth; $('die').classList.add('rolling');
+  }
+
+  const can = mine && S.dice ? movable(me, S.dice) : [];
+  toks.forEach((set,c) => set.forEach((g,i) => {
+    const on = c === me && can.includes(i);
+    g.classList.toggle('can', on);
+    if (on) board.appendChild(g);           // draw movable tokens on top
+  }));
+
+  let msg;
+  if (S.phase === 'over') msg = `${S.players[S.ranks[0]].name} wins! 🏆`;
+  else {
+    const prompt = mine ? (S.dice === null ? 'Your turn: tap the dice.' : can.length ? 'Tap a glowing token.' : '')
+                        : `${S.players[S.turn].name}'s turn.`;
+    msg = `${S.note} ${prompt}`;
+  }
+  $('msg').textContent = msg;
+  $('skip').hidden = !(isHost && S.phase === 'play' && !S.players[S.turn].online);
+  $('again').hidden = !(isHost && S.phase === 'over');
+  place();
+}
+
+/* ---------- buttons ---------- */
+const myName = () => $('name').value.trim() || store.get('ludo-name') || 'Player';
+$('name').value = store.get('ludo-name') || '';
+function enter(){
+  if (!$('name').value.trim()) return $('name').focus(), false;
+  store.set('ludo-name', $('name').value.trim());
+  if (typeof Peer === 'undefined') return notice('Could not load the networking library. Check your internet.'), false;
+  $('create').disabled = $('join').disabled = true;
+  return true;
+}
+$('create').onclick = () => {
+  if (!enter()) return;
+  notice('Creating room…');
+  const code = Array.from(crypto.getRandomValues(new Uint8Array(6)), n => 'abcdefghjkmnpqrstuvwxyz23456789'[n % 31]).join('');
+  session?.setItem('ludo-host', code);
+  host(code);
+};
+$('join').onclick = () => enter() && guest();
+$('start').onclick = () => { startGame(); publish() };
+$('again').onclick = () => { startGame(); publish() };
+$('die').onclick = () => send({type:'roll'});
+$('skip').onclick = () => { clearTimeout(pending); nextTurn(); S.note = 'Turn skipped.'; publish() };
+$('copy').onclick = async () => {
+  try{ await navigator.clipboard.writeText($('link').value) }catch{ $('link').select(); document.execCommand('copy') }
+  $('copy').textContent = 'Copied ✓';
+};
+$('share').hidden = !navigator.share;
+$('share').onclick = () => navigator.share({title:'Ludo', text:'Play Ludo with me!', url:$('link').value}).catch(() => {});
+
+if (location.protocol === 'file:') notice('Opened from your computer: put this file online first, or the invite link will not work for friends.');
+
+if (room){
+  if (session?.getItem('ludo-host') === room){
+    const saved = JSON.parse(store.get('ludo-room-' + room) || 'null');
+    host(room, saved);                       // the host refreshed: restore the game
+  } else {
+    $('create').hidden = true; $('join').hidden = false;
+  }
+}
+</script>
+</body>
+</html>
